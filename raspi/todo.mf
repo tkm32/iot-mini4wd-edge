@@ -1,0 +1,2 @@
+## TODO
+* IoT Coreへの接続再思考

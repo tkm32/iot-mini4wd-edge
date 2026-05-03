@@ -1,0 +1,179 @@
+#include "aws_iot_client.h"
+
+// コンストラクタ
+AWSIoTClient::AWSIoTClient(const char* endpoint, int port, const char* deviceId)
+    : _endpoint(endpoint),
+      _port(port),
+      _deviceId(deviceId),
+      _mqttClient(_wifiClient) {
+  _topic = String("data/") + deviceId + "/telemetry";
+}
+
+// 初期化（証明書の設定）
+void AWSIoTClient::begin(const char* rootCA, const char* certificate,
+                         const char* privateKey) {
+  _rootCA = rootCA;
+  _certificate = certificate;
+  _privateKey = privateKey;
+
+  // 証明書の設定
+  _wifiClient.setCACert(_rootCA);
+  _wifiClient.setCertificate(_certificate);
+  _wifiClient.setPrivateKey(_privateKey);
+
+  // MQTT設定
+  _mqttClient.setServer(_endpoint, _port);
+
+  // NTP時刻同期
+  syncTime();
+}
+
+// NTP時刻同期
+void AWSIoTClient::syncTime() {
+  Serial.println("NTPサーバーから時刻を同期中...");
+  configTime(9 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+
+  time_t now = 0;
+  struct tm timeinfo = {0};
+  int retry = 0;
+  const int retry_count = 10;
+
+  while (timeinfo.tm_year < (2020 - 1900) && ++retry < retry_count) {
+    Serial.printf("時刻同期を試行中... (%d/%d)\n", retry, retry_count);
+    delay(1000);
+    time(&now);
+    localtime_r(&now, &timeinfo);
+  }
+
+  if (timeinfo.tm_year < (2020 - 1900)) {
+    Serial.println("時刻同期に失敗しました");
+  } else {
+    Serial.println("時刻同期完了");
+    char timeString[64];
+    strftime(timeString, sizeof(timeString), "%Y-%m-%d %H:%M:%S", &timeinfo);
+    Serial.printf("現在時刻: %s\n", timeString);
+  }
+}
+
+// 現在時刻の取得（ISO 8601形式）
+String AWSIoTClient::getISOTimeString() {
+  struct tm timeinfo;
+  if (!getLocalTime(&timeinfo)) {
+    Serial.println("時刻の取得に失敗しました");
+    return String("2023-01-01T00:00:00.000Z");  // デフォルト値
+  }
+
+  char timeString[30];
+  strftime(timeString, sizeof(timeString), "%Y-%m-%dT%H:%M:%S.000Z", &timeinfo);
+  return String(timeString);
+}
+
+// AWS IoT Coreに接続
+bool AWSIoTClient::connect() {
+  Serial.println("AWS IoT Coreに接続します...");
+
+  int retryCount = 0;
+  while (!_mqttClient.connected() && retryCount < 5) {
+    Serial.print("MQTT接続中...");
+    if (_mqttClient.connect(_deviceId)) {
+      Serial.println("接続成功");
+      return true;
+    } else {
+      Serial.print("接続失敗、エラーコード: ");
+      Serial.println(_mqttClient.state());
+      retryCount++;
+      delay(2000);
+    }
+  }
+
+  return false;
+}
+
+// 接続状態の確認
+bool AWSIoTClient::isConnected() { return _mqttClient.connected(); }
+
+// 接続の維持
+void AWSIoTClient::loop() { _mqttClient.loop(); }
+
+// 任意のトピックにデータを送信
+bool AWSIoTClient::publishToTopic(const char* topic, const char* payload) {
+  Serial.println(topic);
+  if (!_mqttClient.connected()) {
+    Serial.println("MQTT未接続のため送信できません");
+    return false;
+  }
+
+  if (_mqttClient.publish(topic, payload)) {
+    Serial.println("送信成功");
+    return true;
+  } else {
+    Serial.println("送信失敗");
+    return false;
+  }
+}
+
+// テレメトリデータの送信
+bool AWSIoTClient::publishTelemetry(float vbat, float motor_temp, float acc_x,
+                                    float acc_y, float acc_z, uint32_t speed) {
+  // 現在時刻を取得
+  String timeString = getISOTimeString();
+
+  // JSONドキュメントを作成
+  DynamicJsonDocument doc(4096);
+
+  doc["device_id"] = _deviceId;
+
+  JsonArray sensors = doc.createNestedArray("sensors");
+
+  // 加速度センサーデータ
+  JsonObject acc_sensor = sensors.createNestedObject();
+  acc_sensor["sensor_id"] = "accelerometer";
+  acc_sensor["start_time"] = timeString;
+  acc_sensor["sampling_period"] = 20;
+
+  JsonArray acc_values = acc_sensor.createNestedArray("values");
+  JsonObject acc_value = acc_values.createNestedObject();
+  acc_value["x"] = acc_x;
+  acc_value["y"] = acc_y;
+  acc_value["z"] = acc_z;
+
+  // バッテリー電圧データ
+  JsonObject bat_sensor = sensors.createNestedObject();
+  bat_sensor["sensor_id"] = "battery_voltage";
+  bat_sensor["start_time"] = timeString;
+  bat_sensor["sampling_period"] = 5000;
+
+  JsonArray bat_values = bat_sensor.createNestedArray("values");
+  JsonObject bat_value = bat_values.createNestedObject();
+  bat_value["voltage"] = vbat;
+
+  // モーター温度データ
+  JsonObject temp_sensor = sensors.createNestedObject();
+  temp_sensor["sensor_id"] = "motor_temperature";
+  temp_sensor["start_time"] = timeString;
+  temp_sensor["sampling_period"] = 5000;
+
+  JsonArray temp_values = temp_sensor.createNestedArray("values");
+  JsonObject temp_value = temp_values.createNestedObject();
+  temp_value["temperature"] = motor_temp;
+
+  // 速度データ
+  JsonObject speed_sensor = sensors.createNestedObject();
+  speed_sensor["sensor_id"] = "speed";
+  speed_sensor["start_time"] = timeString;
+  speed_sensor["sampling_period"] = 100;
+
+  JsonArray speed_values = speed_sensor.createNestedArray("values");
+  JsonObject speed_value = speed_values.createNestedObject();
+  speed_value["speed"] = speed * 0.1;  // 適当な変換係数
+
+  // JSONをシリアライズ
+  String jsonString;
+  serializeJson(doc, jsonString);
+
+  // MQTTで送信
+  Serial.println("テレメトリデータを送信します:");
+  Serial.println(jsonString);
+
+  return publishToTopic(_topic.c_str(), jsonString.c_str());
+}

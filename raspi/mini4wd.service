@@ -1,0 +1,15 @@
+[Unit]
+Description=IoT Mini 4WD Control Tower Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=user
+WorkingDirectory=/home/user/raspi
+ExecStart=/home/user/raspi/.env/bin/python /home/user/raspi/main.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

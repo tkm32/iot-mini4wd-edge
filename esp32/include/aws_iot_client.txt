@@ -1,0 +1,57 @@
+#ifndef AWS_IOT_CLIENT_H
+#define AWS_IOT_CLIENT_H
+
+#include <Arduino.h>
+#include <WiFiClientSecure.h>
+#include <PubSubClient.h>
+#include <ArduinoJson.h>
+#include <time.h>
+
+// AWS IoT Core接続クラス
+class AWSIoTClient {
+public:
+    // コンストラクタ
+    AWSIoTClient(const char* endpoint, int port, const char* deviceId);
+    
+    // 初期化（証明書の設定）
+    void begin(const char* rootCA, const char* certificate, const char* privateKey);
+    
+    // AWS IoT Coreに接続
+    bool connect();
+    
+    // 接続状態の確認
+    bool isConnected();
+    
+    // 接続の維持（定期的に呼び出す必要あり）
+    void loop();
+    
+    // テレメトリデータの送信
+    bool publishTelemetry(float vbat, float motor_temp, float acc_x, float acc_y, float acc_z, uint32_t speed);
+    
+    // 任意のトピックにデータを送信
+    bool publishToTopic(const char* topic, const char* payload);
+
+private:
+    // AWS IoT Core設定
+    const char* _endpoint;
+    int _port;
+    const char* _deviceId;
+    String _topic;
+    
+    // 証明書
+    const char* _rootCA;
+    const char* _certificate;
+    const char* _privateKey;
+    
+    // MQTT関連
+    WiFiClientSecure _wifiClient;
+    PubSubClient _mqttClient;
+    
+    // NTP時刻同期
+    void syncTime();
+    
+    // 現在時刻の取得（ISO 8601形式）
+    String getISOTimeString();
+};
+
+#endif // AWS_IOT_CLIENT_H
